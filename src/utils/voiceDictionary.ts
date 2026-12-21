@@ -28,12 +28,15 @@ export type LexKind =
   | 'damage'         // 亀裂・隙間など
   | 'floor-text'     // 階数のカスタム文字列（地下1階など）
   | 'situation-btn'  // 全景 / 現況
-  | 'preset';        // 多数 / 全体 / 全般 / 開閉不良の補足
+  | 'preset'         // 多数 / 全体 / 全般 / 開閉不良の補足
+  | 'macro';         // 複数語（「土間 北」など）。認識結果をこの語列に置き換えて解析し直す
 
 export interface LexEntry {
   surface: string;   // 照合する表記（小文字化済み）
   canonical: string;
   kind: LexKind;
+  /** kind が 'macro' のとき、置き換える語列（空白区切り） */
+  expand?: string;
 }
 
 export const FIXED_LOCATIONS = ['建物', '外構', '土間', '塀', '植込', '擁壁'];
@@ -104,10 +107,24 @@ export interface Lexicon {
   index: Map<string, LexEntry[]>;
 }
 
-function addEntry(map: Map<string, LexEntry>, surface: string, canonical: string, kind: LexKind) {
+function addEntry(map: Map<string, LexEntry>, surface: string, canonical: string, kind: LexKind, expand?: string) {
   const s = asciiLower(surface.normalize('NFKC').trim());
   if (!s) return;
-  map.set(s, { surface: s, canonical, kind });
+  map.set(s, { surface: s, canonical, kind, ...(expand ? { expand } : {}) });
+}
+
+const DIRECTION_ONLY = /^(?:北|南|東|西|北東|北西|南東|南西)$/;
+
+/**
+ * 出力文字列が「複数語」または「方位だけ」のとき、置き換える語列を返す。
+ * 例: 「土間 北」「土間＋北」→ '土間 北' / 「北」→ '北'。単語1つなら null。
+ */
+export function macroExpansion(canonical: string): string | null {
+  const c = canonical.normalize('NFKC').trim();
+  const parts = c.split(/[\s+＋、,，]+/).filter(Boolean);
+  if (parts.length >= 2) return parts.join(' ');
+  if (parts.length === 1 && DIRECTION_ONLY.test(parts[0])) return parts[0];
+  return null;
 }
 
 function kindFromUserEntry(e: UserDictEntry): LexKind {
@@ -159,7 +176,11 @@ export function buildLexicon(
   });
 
   // ユーザー登録辞書
-  userEntries.forEach((e) => addEntry(map, e.spoken, e.canonical, kindFromUserEntry(e)));
+  userEntries.forEach((e) => {
+    const ex = macroExpansion(e.canonical);
+    if (ex) addEntry(map, e.spoken, ex, 'macro', ex);
+    else addEntry(map, e.spoken, e.canonical, kindFromUserEntry(e));
+  });
 
   const entries = Array.from(map.values());
   const index = new Map<string, LexEntry[]>();

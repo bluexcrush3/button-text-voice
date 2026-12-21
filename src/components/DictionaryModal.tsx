@@ -112,6 +112,7 @@ export const DictionaryModal: React.FC<DictionaryModalProps> = ({ isOpen, onClos
           <div style={{ fontSize: '0.85rem', color: '#444', lineHeight: 1.5 }}>
             音声が思った言葉に変換されないときに、「話した言葉（認識された表記）」と「出力したい文字列」を登録します。
             例: 「日々」→「亀裂」（損傷）、「サンルーム」（場所）
+            出力に空白で区切って複数の語を書くと、2語以上をまとめて登録できます。例: 「どうもあきた」→「土間 北」
           </div>
 
           <div className="form-group">

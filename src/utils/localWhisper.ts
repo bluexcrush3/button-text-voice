@@ -25,6 +25,17 @@ export function saveLocalModel(m: string): void {
   try { localStorage.setItem(STORAGE_KEY_LOCAL_MODEL, m); } catch { /* ignore */ }
 }
 
+import { isHallucination, splitBySilence } from './audioSplit';
+
+export const STORAGE_KEY_SPLIT = 'btn_text_gen_split_words_v1';
+/** 無音で区切って語ごとに認識するか（既定: する） */
+export function loadSplitWords(): boolean {
+  try { return localStorage.getItem(STORAGE_KEY_SPLIT) !== '0'; } catch { return true; }
+}
+export function saveSplitWords(v: boolean): void {
+  try { localStorage.setItem(STORAGE_KEY_SPLIT, v ? '1' : '0'); } catch { /* ignore */ }
+}
+
 /** 音声ファイルを 16kHz モノラルの Float32Array にデコード */
 export async function decodeToMono16k(file: File): Promise<Float32Array> {
   const buf = await file.arrayBuffer();
@@ -90,14 +101,30 @@ export class LocalWhisper {
     });
   }
 
-  async transcribe(file: File): Promise<string> {
-    const audio = await decodeToMono16k(file);
+  private run(audio: Float32Array): Promise<string> {
     const w = this.ensureWorker();
     const id = ++this.seq;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
       w.postMessage({ type: 'transcribe', id, audio }, [audio.buffer]);
     });
+  }
+
+  /**
+   * @param splitWords true: 無音で区切り、語ごとに別々に認識して空白でつなぐ
+   *   （「土間北」が1つの別の言葉に誤認識されにくくなる。区切りの数だけ時間がかかる）
+   */
+  async transcribe(file: File, splitWords = false): Promise<string> {
+    const audio = await decodeToMono16k(file);
+    if (!splitWords) return this.run(audio);
+    const parts = splitBySilence(audio);
+    if (parts.length <= 1) return this.run(audio);
+    const texts: string[] = [];
+    for (const part of parts) {
+      const t = (await this.run(part)).trim();
+      if (t && !isHallucination(t)) texts.push(t);
+    }
+    return texts.join(' ');
   }
 
   dispose(): void {

@@ -28,7 +28,8 @@ import {
   transcribeFile,
 } from '../utils/audioTranscribe';
 import { DictionaryModal } from './DictionaryModal';
-import { Engine, LOCAL_MODELS, LocalWhisper, loadEngine, loadLocalModel, saveEngine, saveLocalModel } from '../utils/localWhisper';
+import { Engine, LOCAL_MODELS, LocalWhisper, loadEngine, loadLocalModel, loadSplitWords, saveEngine, saveLocalModel, saveSplitWords } from '../utils/localWhisper';
+import { ReadingSuggestion, buildReadingIndex, suggestReadings } from '../utils/voiceFuzzy';
 
 /** 録音フォルダ（タブ）に溜まった音声ファイル */
 export interface SourceItem {
@@ -97,6 +98,7 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
   const [running, setRunning] = useState(false);
   const [engine, setEngine] = useState<Engine>(loadEngine());
   const [localModel, setLocalModel] = useState(loadLocalModel());
+  const [splitWords, setSplitWords] = useState<boolean>(loadSplitWords());
   const [modelStatus, setModelStatus] = useState<string>('');
   const localRef = useRef<LocalWhisper | null>(null);
   const [dict, setDict] = useState<UserDictEntry[]>(() => loadUserDictionary());
@@ -141,6 +143,16 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
   const buttonsForText: CustomButtonsInput = [];
 
   const lexicon = useMemo(() => buildLexicon(dict, []), [dict]);
+
+  const readingIndex = useMemo(() => buildReadingIndex(dict), [dict]);
+  const suggCache = useRef<{ idx: unknown; map: Map<string, ReadingSuggestion[]> }>({ idx: null, map: new Map() });
+  const suggestionsFor = (u: string): ReadingSuggestion[] => {
+    if (suggCache.current.idx !== readingIndex) suggCache.current = { idx: readingIndex, map: new Map() };
+    const m = suggCache.current.map;
+    let r = m.get(u);
+    if (!r) { r = suggestReadings(u, readingIndex); m.set(u, r); }
+    return r;
+  };
 
   const updateDict = (next: UserDictEntry[]) => {
     setDict(next);
@@ -209,6 +221,7 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
     saveModel(model);
     saveEngine(engine);
     saveLocalModel(localModel);
+    saveSplitWords(splitWords);
     const targets = rows.filter((r) => r.file && (r.status === 'idle' || r.status === 'error') && !checkAudioFile(r.file));
     if (targets.length === 0) return;
     stopRef.current = false;
@@ -241,7 +254,7 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
       for (const r of targets) {
         if (stopRef.current) break;
         try {
-          const text = await lw.transcribe(r.file!);
+          const text = await lw.transcribe(r.file!, splitWords);
           setCachedTranscript(r.file!, text);
           patchRow(r.id, { status: 'done', text });
         } catch (e: any) {
@@ -292,6 +305,27 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
     setQuickAdd(null);
   };
 
+  const adoptSuggestion = (word: string, sg: ReadingSuggestion) => {
+    updateDict(upsertEntry(dict, word, sg.canonical, sg.category));
+  };
+
+  // 近い候補がはっきりしている「辞書にない言葉」（まとめて採用できる）
+  const autoCandidates: { word: string; sg: ReadingSuggestion }[] = [];
+  {
+    const seen = new Set<string>();
+    parsed.forEach((pr) => pr.p.unknown.forEach((u) => {
+      if (seen.has(u)) return;
+      seen.add(u);
+      const top = suggestionsFor(u)[0];
+      if (top && top.cost <= 0.3) autoCandidates.push({ word: u, sg: top });
+    }));
+  }
+  const adoptAll = () => {
+    let next = dict;
+    autoCandidates.forEach(({ word, sg }) => { next = upsertEntry(next, word, sg.canonical, sg.category); });
+    updateDict(next);
+  };
+
   const statusLabel = (r: Row) => {
     if (r.status === 'busy') return { t: '解析中…', c: '#0d6efd' };
     if (r.status === 'done') return { t: '完了', c: '#198754' };
@@ -330,6 +364,14 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
                       <option key={m.id} value={m.id}>{m.label}</option>
                     ))}
                   </select>
+                  <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: '0.85rem', lineHeight: 1.4 }}>
+                    <input type="checkbox" checked={splitWords} onChange={(e) => setSplitWords(e.target.checked)} style={{ marginTop: 3 }} />
+                    <span>
+                      語ごとに区切って認識する（精度向上・時間は区切りの数だけ増えます）
+                      <br />
+                      <span style={{ fontSize: '0.75rem', color: '#555' }}>「土間（間）北（間）壁（間）亀裂…」と、語の間に少し間を置いて話してください。</span>
+                    </span>
+                  </label>
                   <div style={{ fontSize: '0.75rem', color: '#555', lineHeight: 1.5 }}>
                     音声はこの端末の外に出ません。モデルは初回だけダウンロードし、以降は通信なしで使えます。処理は1件ずつで、iPhoneでは1件あたり数秒〜数十秒かかります。
                   </div>
@@ -357,7 +399,7 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
               <div style={{ fontSize: '0.75rem', color: '#555', lineHeight: 1.5 }}>
                 同じファイルは結果を端末に保存するので、再取り込みしても再処理されません。
               </div>
-              <button type="button" className="selected" onClick={() => { saveApiKey(apiKey); saveModel(model); saveEngine(engine); saveLocalModel(localModel); setShowSettings(false); }} style={{ padding: 8 }}>
+              <button type="button" className="selected" onClick={() => { saveApiKey(apiKey); saveModel(model); saveEngine(engine); saveLocalModel(localModel); saveSplitWords(splitWords); setShowSettings(false); }} style={{ padding: 8 }}>
                 保存
               </button>
             </div>
@@ -460,14 +502,26 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
                         <span style={{ fontSize: '0.78rem', color: '#b45309', fontWeight: 700 }}>辞書にない言葉:</span>
                         {pr.p.unknown.map((u) => (
-                          <button
-                            key={u}
-                            type="button"
-                            onClick={() => setQuickAdd({ rowId: r.id, word: u, canonical: u, category: '損傷' })}
-                            style={{ padding: '2px 8px', fontSize: '0.85rem', background: '#fff7ed', borderColor: '#f59e0b' }}
-                          >
-                            {u} ＋登録
-                          </button>
+                          <span key={u} style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
+                            <button
+                              type="button"
+                              onClick={() => setQuickAdd({ rowId: r.id, word: u, canonical: u, category: '損傷' })}
+                              style={{ padding: '2px 8px', fontSize: '0.85rem', background: '#fff7ed', borderColor: '#f59e0b' }}
+                            >
+                              {u} ＋登録
+                            </button>
+                            {suggestionsFor(u).map((sg) => (
+                              <button
+                                key={sg.canonical}
+                                type="button"
+                                onClick={() => adoptSuggestion(u, sg)}
+                                style={{ padding: '2px 8px', fontSize: '0.85rem', background: '#eff6ff', borderColor: '#3b82f6' }}
+                                title="この読みの近さで候補を出しています。タップで採用し、辞書に登録します"
+                              >
+                                もしかして: {sg.canonical}
+                              </button>
+                            ))}
+                          </span>
                         ))}
                       </div>
                     )}
@@ -496,6 +550,11 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
             );
           })}
 
+          {autoCandidates.length > 0 && (
+            <button type="button" onClick={adoptAll} style={{ padding: 10, background: '#eff6ff', borderColor: '#3b82f6', fontWeight: 700 }}>
+              近い候補をまとめて採用して辞書に登録（{autoCandidates.length}語）
+            </button>
+          )}
           {/* 文字起こし操作 */}
           {modelStatus && <div style={{ fontSize: '0.85rem', color: '#0d6efd', fontWeight: 600 }}>{modelStatus}</div>}
           {rows.length > 0 && (

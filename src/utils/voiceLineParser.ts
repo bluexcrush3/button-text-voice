@@ -92,6 +92,8 @@ export function normalizeTranscript(raw: string): string {
 interface Candidate {
   len: number;
   apply: () => void;
+  /** 指定すると、この範囲を語列に置き換えて解析し直す（複数語の辞書登録用） */
+  splice?: string;
 }
 
 const FILLERS = /^(?:です|ます|でした|お願いします|お願い|えっと|えーと|あのー?|はい|次|つぎ|それから|あと|と|の|が|は|を|に|で|も|へ|や|から|って|ね|よ|ー|,|\s)+$/;
@@ -101,8 +103,8 @@ function toNum(s: string): number {
 }
 
 export function parseTranscript(raw: string, lex: Lexicon, mode: SurveyType): ParsedLine {
-  const text = normalizeTranscript(raw);
-  const lower = asciiLower(text);
+  let text = normalizeTranscript(raw);
+  let lower = asciiLower(text);
 
   const result: ParsedLine = {
     rawText: raw,
@@ -177,9 +179,9 @@ export function parseTranscript(raw: string, lex: Lexicon, mode: SurveyType): Pa
   };
 
   let i = 0;
-  const n = text.length;
+  let splices = 0;
 
-  while (i < n) {
+  while (i < text.length) {
     const ch = lower[i];
     if (ch === ' ' || ch === ',') {
       // 区切り。未登録語はここで確定
@@ -201,8 +203,8 @@ export function parseTranscript(raw: string, lex: Lexicon, mode: SurveyType): Pa
     }
 
     const cands: Candidate[] = [];
-    const push = (len: number, apply: () => void) => {
-      if (len > 0) cands.push({ len, apply });
+    const push = (len: number, apply: () => void, splice?: string) => {
+      if (len > 0) cands.push({ len, apply, splice });
     };
 
     const sticky = (re: RegExp) => {
@@ -323,7 +325,9 @@ export function parseTranscript(raw: string, lex: Lexicon, mode: SurveyType): Pa
     // --- 辞書 ---
     {
       const e = matchLexiconAt(lex, lower, i);
-      if (e) {
+      if (e && e.kind === 'macro' && e.expand) {
+        push(e.surface.length, () => undefined, e.expand);
+      } else if (e) {
         push(e.surface.length, () => {
           switch (e.kind) {
             case 'location-fixed':
@@ -348,6 +352,8 @@ export function parseTranscript(raw: string, lex: Lexicon, mode: SurveyType): Pa
             case 'damage':
               addDamage(e.canonical);
               lastWasDamage = true;
+              break;
+            case 'macro':
               break;
             case 'preset': {
               const isMulti = ['多数', '全体', '全般'].includes(e.canonical);
@@ -390,6 +396,16 @@ export function parseTranscript(raw: string, lex: Lexicon, mode: SurveyType): Pa
       if (c.len >= best.len) best = c;
     }
     flushUnknown();
+    if (best.splice !== undefined) {
+      if (splices < 20) {
+        splices++;
+        text = `${text.slice(0, i)} ${best.splice} ${text.slice(i + best.len)}`;
+        lower = asciiLower(text);
+        continue;
+      }
+      i += best.len; // 展開しすぎ（循環登録）は無視
+      continue;
+    }
     best.apply();
     i += best.len;
   }
