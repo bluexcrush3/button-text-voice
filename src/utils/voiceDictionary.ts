@@ -1,0 +1,284 @@
+import { CustomButtonConfig, OPEN_FAILURE_PRESETS } from '../types';
+
+/**
+ * 音声取り込み用の辞書
+ *
+ * 「話した言葉（認識結果の表記）」→「ボタン名と同じ正規の文字列」への対応表。
+ * 組み込み辞書 + アプリのカスタムボタン名 + ユーザー登録辞書 をまとめて1つの Lexicon にして
+ * 行パーサ（voiceLineParser）が最長一致で参照する。
+ */
+
+export type DictCategory = '場所' | '部位' | '損傷' | '階数';
+export const DICT_CATEGORIES: DictCategory[] = ['場所', '部位', '損傷', '階数'];
+
+/** ユーザー登録辞書 1件 */
+export interface UserDictEntry {
+  id: string;
+  spoken: string;     // 話した言葉（音声認識の結果表記。誤認識された表記でもよい）
+  canonical: string;  // 出力される正規の文字列（ボタン名と同じ）
+  category: DictCategory;
+}
+
+/** パーサが扱う語の種類 */
+export type LexKind =
+  | 'location-fixed' // 建物 / 外構 / 土間 / 塀 / 植込 / 擁壁
+  | 'room'           // 居間・和室など（場所のカスタム文字列）
+  | 'part-fixed'     // 壁 / 腰 / 軒 / 屋根
+  | 'part'           // 部位のカスタム文字列
+  | 'damage'         // 亀裂・隙間など
+  | 'floor-text'     // 階数のカスタム文字列（地下1階など）
+  | 'situation-btn'  // 全景 / 現況
+  | 'preset';        // 多数 / 全体 / 全般 / 開閉不良の補足
+
+export interface LexEntry {
+  surface: string;   // 照合する表記（小文字化済み）
+  canonical: string;
+  kind: LexKind;
+}
+
+export const FIXED_LOCATIONS = ['建物', '外構', '土間', '塀', '植込', '擁壁'];
+export const FIXED_PARTS = ['壁', '腰', '軒', '屋根'];
+export const SITUATION_BUTTONS = ['全景', '現況'];
+
+/** 追加で認識させたい別表記（話し言葉・誤認識されやすい表記 → 正規名） */
+const BUILTIN_ALIASES: { spoken: string[]; canonical: string; kind: LexKind }[] = [
+  // 場所（固定ボタン）
+  { spoken: ['たてもの', '家屋'], canonical: '建物', kind: 'location-fixed' },
+  { spoken: ['外溝', 'がいこう'], canonical: '外構', kind: 'location-fixed' },
+  { spoken: ['どま'], canonical: '土間', kind: 'location-fixed' },
+  { spoken: ['へい', 'ブロック塀'], canonical: '塀', kind: 'location-fixed' },
+  { spoken: ['植え込み', '植込み', 'うえこみ'], canonical: '植込', kind: 'location-fixed' },
+  { spoken: ['ようへき', '擁へき'], canonical: '擁壁', kind: 'location-fixed' },
+  // 部位（固定ボタン）
+  { spoken: ['かべ'], canonical: '壁', kind: 'part-fixed' },
+  { spoken: ['こし'], canonical: '腰', kind: 'part-fixed' },
+  { spoken: ['のき'], canonical: '軒', kind: 'part-fixed' },
+  { spoken: ['やね'], canonical: '屋根', kind: 'part-fixed' },
+  // 損傷
+  { spoken: ['ひび割れ', 'ヒビ割れ', 'ひび', 'ヒビ', 'クラック', 'ひびわれ', 'ヒビワレ'], canonical: '亀裂', kind: 'damage' },
+  { spoken: ['すき間', 'スキマ', 'すきま', '透き間', '透間'], canonical: '隙間', kind: 'damage' },
+  { spoken: ['エイチシー', 'ヘアクラック', 'ヘアークラック', 'ヘアラック'], canonical: 'HC', kind: 'damage' },
+  { spoken: ['欠け', '欠損', 'けつらく'], canonical: '欠落', kind: 'damage' },
+  { spoken: ['目地切れ', 'めじぎれ', '目地きれ'], canonical: '目地切', kind: 'damage' },
+  { spoken: ['はがれ', '剥がれ', 'はくり', 'ハクリ'], canonical: '剥離', kind: 'damage' },
+  { spoken: ['われ', 'ワレ'], canonical: '割れ', kind: 'damage' },
+  { spoken: ['ずれ'], canonical: 'ズレ', kind: 'damage' },
+  { spoken: ['かいへいふりょう', '開閉不良'], canonical: '開閉不良', kind: 'damage' },
+  // 状況ボタン
+  { spoken: ['ぜんけい', '全けい'], canonical: '全景', kind: 'situation-btn' },
+  { spoken: ['げんきょう', '現状'], canonical: '現況', kind: 'situation-btn' },
+  // プリセット
+  { spoken: ['たすう', '多数'], canonical: '多数', kind: 'preset' },
+  { spoken: ['ぜんたい', '全体'], canonical: '全体', kind: 'preset' },
+  { spoken: ['ぜんぱん', '全般'], canonical: '全般', kind: 'preset' },
+  // 開閉不良の補足
+  { spoken: ['おもし', '重い'], canonical: '重し', kind: 'preset' },
+  { spoken: ['上詰まり', '上つまり', 'うえツマリ'], canonical: '上ツマリ', kind: 'preset' },
+  { spoken: ['下詰まり', '下つまり', 'したツマリ'], canonical: '下ツマリ', kind: 'preset' },
+  { spoken: ['上擦り', '上すり', 'うえスリ'], canonical: '上スリ', kind: 'preset' },
+  { spoken: ['下擦り', '下すり', 'したスリ'], canonical: '下スリ', kind: 'preset' },
+  { spoken: ['横当たり', '横あたり', 'よこアタリ'], canonical: '横アタリ', kind: 'preset' },
+  { spoken: ['下当たり', '下あたり', 'したアタリ'], canonical: '下アタリ', kind: 'preset' },
+  { spoken: ['がたつき', 'ガタつき', 'がたつく'], canonical: 'ガタツキ', kind: 'preset' },
+  { spoken: ['じどうかいへい', '自動開閉'], canonical: '自動開閉', kind: 'preset' },
+];
+
+/** 場所（部屋名）の組み込み語。アプリ側のカテゴリープリセットと同じ語を使う */
+const BUILTIN_ROOMS = [
+  '和室', '洋室', 'LDK', 'DK', '台所', 'キッチン', '居間', 'リビング', '寝室', '子供部屋', '書斎', '玄関', '廊下', '階段',
+  'WC', 'トイレ', '洗面', '脱衣', '浴室', '風呂', '押入', '納戸', 'クロゼット', 'クローゼット', '勝手口', 'ベランダ',
+  'バルコニー', '仏間', '縁側', '店舗', '事務所', '事務室', '会議室', '受付', '待合', '休憩', '更衣', '厨房', 'ホール',
+  '売場', '客席', '共用', 'エントランス', 'EV', 'エレベーター', '駐輪', '駐車', 'ゴミ置場', '屋上', '踊場',
+];
+
+const BUILTIN_PRESET_NAMES: string[] = [...OPEN_FAILURE_PRESETS, '多数', '全体', '全般'];
+
+/** ASCII 英字のみ小文字化（文字数を変えない） */
+export function asciiLower(s: string): string {
+  return s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+}
+
+export interface Lexicon {
+  entries: LexEntry[];
+  /** 先頭1文字 → 候補（長い順） */
+  index: Map<string, LexEntry[]>;
+}
+
+function addEntry(map: Map<string, LexEntry>, surface: string, canonical: string, kind: LexKind) {
+  const s = asciiLower(surface.normalize('NFKC').trim());
+  if (!s) return;
+  map.set(s, { surface: s, canonical, kind });
+}
+
+function kindFromUserEntry(e: UserDictEntry): LexKind {
+  switch (e.category) {
+    case '場所':
+      return FIXED_LOCATIONS.includes(e.canonical) ? 'location-fixed' : 'room';
+    case '部位':
+      return FIXED_PARTS.includes(e.canonical) ? 'part-fixed' : 'part';
+    case '階数':
+      return 'floor-text';
+    case '損傷':
+    default:
+      if (SITUATION_BUTTONS.includes(e.canonical)) return 'situation-btn';
+      if (BUILTIN_PRESET_NAMES.includes(e.canonical)) return 'preset';
+      return 'damage';
+  }
+}
+
+/**
+ * 辞書を構築する。後から追加したものが同じ表記を上書きする
+ * （組み込み < アプリのカスタムボタン < ユーザー登録）。
+ */
+export function buildLexicon(
+  userEntries: UserDictEntry[] = [],
+  customButtons: CustomButtonConfig[] = []
+): Lexicon {
+  const map = new Map<string, LexEntry>();
+
+  FIXED_LOCATIONS.forEach((n) => addEntry(map, n, n, 'location-fixed'));
+  FIXED_PARTS.forEach((n) => addEntry(map, n, n, 'part-fixed'));
+  SITUATION_BUTTONS.forEach((n) => addEntry(map, n, n, 'situation-btn'));
+  BUILTIN_ROOMS.forEach((n) => addEntry(map, n, n, 'room'));
+  ['亀裂', '隙間', 'HC', '欠落', '目地切', '剥離', '割れ', 'ズレ', '開閉不良'].forEach((n) => addEntry(map, n, n, 'damage'));
+  BUILTIN_PRESET_NAMES.forEach((n) => addEntry(map, n, n, 'preset'));
+  BUILTIN_ALIASES.forEach((a) => a.spoken.forEach((sp) => addEntry(map, sp, a.canonical, a.kind)));
+
+  // アプリに登録されているカスタムボタン（名前そのものを語として認識）
+  customButtons.forEach((b) => {
+    if (b.isVoice || !b.name || b.name === '音声入力') return;
+    // 「1階」「1・2階」などの数字の階数は、数値ルール（ステッパー入力と同じ扱い）で処理する
+    if (b.category === '階数' && /^[0-9０-９・～~\-]+階$/.test(b.name)) return;
+    const kind: LexKind | null =
+      b.category === '場所' ? (FIXED_LOCATIONS.includes(b.name) ? 'location-fixed' : 'room')
+        : b.category === '部位' ? (FIXED_PARTS.includes(b.name) ? 'part-fixed' : 'part')
+          : b.category === '階数' ? 'floor-text'
+            : b.category === '損傷' ? (SITUATION_BUTTONS.includes(b.name) ? 'situation-btn' : 'damage')
+              : null;
+    if (kind) addEntry(map, b.name, b.name, kind);
+  });
+
+  // ユーザー登録辞書
+  userEntries.forEach((e) => addEntry(map, e.spoken, e.canonical, kindFromUserEntry(e)));
+
+  const entries = Array.from(map.values());
+  const index = new Map<string, LexEntry[]>();
+  entries.forEach((e) => {
+    const k = e.surface[0];
+    const arr = index.get(k);
+    if (arr) arr.push(e);
+    else index.set(k, [e]);
+  });
+  index.forEach((arr) => arr.sort((a, b) => b.surface.length - a.surface.length));
+  return { entries, index };
+}
+
+/** text の位置 i から始まる最長一致の語を返す（text は asciiLower 済み） */
+export function matchLexiconAt(lex: Lexicon, text: string, i: number): LexEntry | null {
+  const cands = lex.index.get(text[i]);
+  if (!cands) return null;
+  for (const c of cands) {
+    if (text.startsWith(c.surface, i)) return c;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// ユーザー辞書の保存（localStorage）
+// ---------------------------------------------------------------------------
+
+export const STORAGE_KEY_VOICE_DICT = 'btn_text_gen_voice_dictionary_v1';
+
+export function loadUserDictionary(): UserDictEntry[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_VOICE_DICT);
+    if (!raw) return [];
+    return sanitizeEntries(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+export function saveUserDictionary(entries: UserDictEntry[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEY_VOICE_DICT, JSON.stringify(entries));
+  } catch (e) {
+    console.error('Failed to save voice dictionary', e);
+  }
+}
+
+function sanitizeEntries(data: unknown): UserDictEntry[] {
+  if (!Array.isArray(data)) return [];
+  const out: UserDictEntry[] = [];
+  data.forEach((raw: any) => {
+    if (!raw || typeof raw.spoken !== 'string' || typeof raw.canonical !== 'string') return;
+    const spoken = raw.spoken.trim();
+    const canonical = raw.canonical.trim();
+    if (!spoken || !canonical) return;
+    const category: DictCategory = DICT_CATEGORIES.includes(raw.category) ? raw.category : '損傷';
+    out.push({
+      id: typeof raw.id === 'string' && raw.id ? raw.id : newEntryId(),
+      spoken,
+      canonical,
+      category,
+    });
+  });
+  return out;
+}
+
+function newEntryId(): string {
+  return `dict-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/** 追加（同じ「話した言葉」があれば上書き） */
+export function upsertEntry(
+  list: UserDictEntry[],
+  spoken: string,
+  canonical: string,
+  category: DictCategory
+): UserDictEntry[] {
+  const sp = spoken.trim();
+  const cn = canonical.trim();
+  if (!sp || !cn) return list;
+  const key = asciiLower(sp.normalize('NFKC'));
+  const rest = list.filter((e) => asciiLower(e.spoken.normalize('NFKC')) !== key);
+  return [...rest, { id: newEntryId(), spoken: sp, canonical: cn, category }];
+}
+
+export function removeEntry(list: UserDictEntry[], id: string): UserDictEntry[] {
+  return list.filter((e) => e.id !== id);
+}
+
+export function exportDictionaryJson(entries: UserDictEntry[]): string {
+  return JSON.stringify({ version: 1, entries }, null, 2);
+}
+
+/** JSON 文字列から取り込む。既存と同じ「話した言葉」は取り込み側で上書き */
+export function importDictionaryJson(current: UserDictEntry[], json: string): { list: UserDictEntry[]; added: number } {
+  const parsed = JSON.parse(json);
+  const incoming = sanitizeEntries(Array.isArray(parsed) ? parsed : parsed?.entries);
+  let list = current;
+  incoming.forEach((e) => {
+    list = upsertEntry(list, e.spoken, e.canonical, e.category);
+  });
+  return { list, added: incoming.length };
+}
+
+/**
+ * 音声認識（Whisper）の「ヒント文」に使う語を作る。
+ * ユーザー登録語は誤認識されやすいので優先して含める。
+ */
+export function buildRecognitionPrompt(userEntries: UserDictEntry[], maxChars = 160): string {
+  const base = '建物 居間 1階 北 壁 亀裂 W0.5 L2.0 多数 状況 現場より撮影。';
+  const words: string[] = [];
+  userEntries.forEach((e) => {
+    if (!words.includes(e.canonical)) words.push(e.canonical);
+    if (!words.includes(e.spoken)) words.push(e.spoken);
+  });
+  let prompt = base;
+  for (const w of words) {
+    if ((prompt + ' ' + w).length > maxChars) break;
+    prompt += ' ' + w;
+  }
+  return prompt;
+}
