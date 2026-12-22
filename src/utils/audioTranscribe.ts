@@ -64,6 +64,40 @@ export function clearTranscriptCache(): void {
   try { localStorage.removeItem(STORAGE_KEY_TRANSCRIPT_CACHE); } catch { /* ignore */ }
 }
 
+/** 方式・モデルごとの認識結果（再認識したときに見比べて選べるように残す） */
+export interface TranscriptAttempt {
+  label: string;
+  text: string;
+}
+
+const STORAGE_KEY_ATTEMPTS = 'btn_text_gen_transcript_attempts_v1';
+const MAX_ATTEMPT_FILES = 300;
+
+function readAttempts(): Record<string, TranscriptAttempt[]> {
+  try {
+    const o = JSON.parse(localStorage.getItem(STORAGE_KEY_ATTEMPTS) || '{}');
+    return o && typeof o === 'object' ? o : {};
+  } catch { return {}; }
+}
+
+export function getAttempts(f: File): TranscriptAttempt[] {
+  const a = readAttempts()[fileCacheKey(f)];
+  return Array.isArray(a) ? a : [];
+}
+
+/** 結果を追加して、更新後の一覧を返す（同じ方式の結果は新しいもので置き換える） */
+export function addAttempt(f: File, label: string, text: string): TranscriptAttempt[] {
+  const all = readAttempts();
+  const key = fileCacheKey(f);
+  const list = [...(Array.isArray(all[key]) ? all[key] : []).filter((a) => a.label !== label), { label, text }];
+  delete all[key]; // 末尾に入れ直して、最近使ったものを残す
+  all[key] = list;
+  const keys = Object.keys(all);
+  keys.slice(0, Math.max(0, keys.length - MAX_ATTEMPT_FILES)).forEach((k) => delete all[k]);
+  try { localStorage.setItem(STORAGE_KEY_ATTEMPTS, JSON.stringify(all)); } catch { /* ignore */ }
+  return list;
+}
+
 export function getExt(name: string): string {
   const m = name.toLowerCase().match(/\.([a-z0-9]+)$/);
   return m ? m[1] : '';

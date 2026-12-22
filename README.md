@@ -23,6 +23,8 @@
    - 端末内（無料）: 初回のみモデルをダウンロード。以降は通信不要
    - OpenAI API（有料）: APIキーが必要
 4. 各行の認識テキストは直接修正可。辞書にない言葉は「＋登録」で辞書へ
+   - 2語がくっついて認識されたときは、「＋登録」の画面で文字の間をタップして区切ると、語ごとに登録できる
+   - 方式やモデルを変えて試すときは「再認識」（1行ずつ／チェックした行をまとめて）。方式ごとの結果が残り、タップで切り替えられる
 5. 「一括コピー」または「スプシ最適化」→ スプレッドシートに貼り付け
 
 ## GitHub Pages で公開して iPhone で使う
@@ -64,7 +66,7 @@
 - src/utils/localWhisper.ts, src/workers/whisper.worker.ts … 端末内Whisper
 - src/utils/audioTranscribe.ts … OpenAI API・結果キャッシュ
 - src/utils/recorder.ts, src/utils/recordingStore.ts … 録音（MediaRecorder）と保存（IndexedDB）
-- src/components/RecorderPanel.tsx, VoiceImportPage.tsx, DictionaryModal.tsx … 画面
+- src/components/RecorderPanel.tsx, VoiceImportPage.tsx, DictionaryModal.tsx, QuickRegisterPanel.tsx … 画面
 
 ## 未検証
 実機のiPhoneでの録音・再生、端末内Whisperの速度・日本語精度、実際の音声での認識精度。

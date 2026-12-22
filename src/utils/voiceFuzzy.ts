@@ -241,3 +241,45 @@ export function suggestReadings(unknown: string, index: ReadingIndex, limit = 3)
 
   return Array.from(best.values()).sort((x, y) => x.cost - y.cost).slice(0, limit);
 }
+
+/** 1語だけの候補を近い順に返す（くっついた言葉を区切ったあとの、語ごとの候補用） */
+export function suggestSingleWords(part: string, index: ReadingIndex, limit = 3): ReadingSuggestion[] {
+  const kana = toComparableKana(part);
+  if (!kana) return [];
+  const target = toUnits(kana);
+  if (target.length < 2) return [];
+  const best = new Map<string, ReadingSuggestion>();
+  index.words.forEach((w) => {
+    const cost = unitDistance(target, w.units) / Math.max(target.length, w.units.length);
+    if (cost > MAX_COST) return;
+    const prev = best.get(w.canonical);
+    if (!prev || cost < prev.cost) best.set(w.canonical, { canonical: w.canonical, category: catToDict(w), cost });
+  });
+  return Array.from(best.values()).sort((a, b) => a.cost - b.cost).slice(0, limit);
+}
+
+export interface SplitSuggestion {
+  /** 先頭からの文字数（この位置で2つに区切る） */
+  at: number;
+  left: ReadingSuggestion;
+  right: ReadingSuggestion;
+}
+
+/** 2語がくっついた言葉の、いちばんもっともらしい区切り位置を探す。両側に候補がなければ null */
+export function suggestSplit(word: string, index: ReadingIndex): SplitSuggestion | null {
+  const chars = [...word];
+  if (chars.length < 4 || chars.length > 20) return null;
+  let best: SplitSuggestion | null = null;
+  let bestCost = Infinity;
+  for (let at = 2; at <= chars.length - 2; at++) {
+    const left = suggestSingleWords(chars.slice(0, at).join(''), index, 1)[0];
+    const right = suggestSingleWords(chars.slice(at).join(''), index, 1)[0];
+    if (!left || !right) continue;
+    const cost = (left.cost * at + right.cost * (chars.length - at)) / chars.length;
+    if (cost < bestCost) {
+      bestCost = cost;
+      best = { at, left, right };
+    }
+  }
+  return best;
+}

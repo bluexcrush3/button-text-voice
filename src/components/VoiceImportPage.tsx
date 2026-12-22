@@ -1,10 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Play, Square, BookOpen, Trash2, ClipboardPaste, Settings, Plus, AlertTriangle, Check } from 'lucide-react';
+import { Play, Square, BookOpen, Trash2, ClipboardPaste, Settings, Plus, AlertTriangle, RotateCcw } from 'lucide-react';
 import { LineSelection, SurveyType } from '../types';
 import { CustomButtonsInput, generateLineText } from '../utils/textGenerator';
 import {
-  DICT_CATEGORIES,
-  DictCategory,
   UserDictEntry,
   buildLexicon,
   buildRecognitionPrompt,
@@ -16,7 +14,10 @@ import { ParsedLine, buildLineSelection, inheritLocation, parseTranscript } from
 import {
   AUDIO_ACCEPT,
   TRANSCRIBE_MODELS,
+  TranscriptAttempt,
+  addAttempt,
   checkAudioFile,
+  getAttempts,
   getCachedTranscript,
   loadApiKey,
   loadModel,
@@ -28,6 +29,7 @@ import {
   transcribeFile,
 } from '../utils/audioTranscribe';
 import { DictionaryModal } from './DictionaryModal';
+import { QuickRegisterItem, QuickRegisterPanel } from './QuickRegisterPanel';
 import { Engine, LOCAL_MODELS, LocalWhisper, loadEngine, loadLocalModel, loadSplitWords, saveEngine, saveLocalModel, saveSplitWords } from '../utils/localWhisper';
 import { ReadingSuggestion, buildReadingIndex, suggestReadings } from '../utils/voiceFuzzy';
 
@@ -61,6 +63,7 @@ interface Row {
   text: string;
   error?: string;
   include: boolean;
+  attempts: TranscriptAttempt[]; // 方式ごとの認識結果
   src?: boolean; // 録音フォルダ由来の行
 }
 
@@ -82,7 +85,7 @@ const newRowId = () => `ar-${Date.now()}-${rowSeq++}`;
 const rowFromSource = (it: SourceItem): Row => {
   const cached = it.transcript ? null : getCachedTranscript(it.file);
   const text = it.transcript || cached || '';
-  return { id: it.id, name: it.name, file: it.file, status: text ? 'done' : 'idle', text, include: true, src: true };
+  return { id: it.id, name: it.name, file: it.file, status: text ? 'done' : 'idle', text, include: true, attempts: getAttempts(it.file), src: true };
 };
 
 export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, onTranscript, onRemoveSource, onLinesChange }) => {
@@ -101,9 +104,10 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
   const [splitWords, setSplitWords] = useState<boolean>(loadSplitWords());
   const [modelStatus, setModelStatus] = useState<string>('');
   const localRef = useRef<LocalWhisper | null>(null);
+  const loadedModelRef = useRef('');
   const [dict, setDict] = useState<UserDictEntry[]>(() => loadUserDictionary());
   const [showDict, setShowDict] = useState(false);
-  const [quickAdd, setQuickAdd] = useState<{ rowId: string; word: string; canonical: string; category: DictCategory } | null>(null);
+  const [quickAdd, setQuickAdd] = useState<{ rowId: string; word: string } | null>(null);
   const stopRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -194,6 +198,7 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
         text: cached ?? '',
         error: bad ?? undefined,
         include: !bad,
+        attempts: bad ? [] : getAttempts(f),
       };
     });
     setRows((prev) => [...prev, ...added]);
@@ -204,7 +209,7 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
     if (lines.length === 0) return;
     setRows((prev) => [
       ...prev,
-      ...lines.map((t, i): Row => ({ id: newRowId(), name: `テキスト${prev.length + i + 1}`, file: null, status: 'done', text: t, include: true })),
+      ...lines.map((t, i): Row => ({ id: newRowId(), name: `テキスト${prev.length + i + 1}`, file: null, status: 'done', text: t, include: true, attempts: [] })),
     ]);
     setPasteText('');
     setShowPaste(false);
@@ -212,7 +217,30 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
 
   const pendingCount = rows.filter((r) => r.file && (r.status === 'idle' || r.status === 'error') && !checkAudioFile(r.file)).length;
 
-  const startTranscribe = async () => {
+  /** 今の設定（方式・モデル）の呼び名。結果の見比べに使う */
+  const engineLabel = engine === 'openai'
+    ? `OpenAI ${model}`
+    : `端末内 ${localModel.replace(/^.*whisper-/, '')}${splitWords ? '' : '・区切りなし'}`;
+
+  const canRedo = (r: Row) => Boolean(r.file) && r.status === 'done' && !checkAudioFile(r.file!);
+  const redoTargets = rows.filter((r) => r.include && canRedo(r));
+
+  /** 結果を反映する。書き換える前の内容は「前の内容」として残し、あとで戻せるようにする */
+  const applyResult = (r: Row, text: string) => {
+    const known = getAttempts(r.file!);
+    if (r.text.trim() && r.text !== text && !known.some((a) => a.text === r.text)) addAttempt(r.file!, '前の内容', r.text);
+    const attempts = addAttempt(r.file!, engineLabel, text);
+    setCachedTranscript(r.file!, text);
+    patchRow(r.id, { status: 'done', text, attempts });
+  };
+
+  const redoAll = () => {
+    if (!window.confirm(`チェックした${redoTargets.length}件を「${engineLabel}」で認識し直します。よろしいですか？\n（今の内容は各行の「前の内容」などから戻せます）`)) return;
+    void startTranscribe(redoTargets);
+  };
+
+  /** redo を渡すと、認識済みの行もその分だけやり直す */
+  const startTranscribe = async (redo?: Row[]) => {
     if (engine === 'openai' && !apiKey.trim()) {
       setShowSettings(true);
       return;
@@ -222,7 +250,7 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
     saveEngine(engine);
     saveLocalModel(localModel);
     saveSplitWords(splitWords);
-    const targets = rows.filter((r) => r.file && (r.status === 'idle' || r.status === 'error') && !checkAudioFile(r.file));
+    const targets = redo ?? rows.filter((r) => r.file && (r.status === 'idle' || r.status === 'error') && !checkAudioFile(r.file));
     if (targets.length === 0) return;
     stopRef.current = false;
     setRunning(true);
@@ -230,6 +258,12 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
 
     if (engine === 'local') {
       // 端末内Whisper: モデル読み込み（初回のみダウンロード）→ 1件ずつ順番に処理
+      if (localRef.current && loadedModelRef.current !== localModel) {
+        // モデルを替えたときは、前のモデルのメモリを解放してから読み込む
+        localRef.current.dispose();
+        localRef.current = null;
+      }
+      loadedModelRef.current = localModel;
       let lw = localRef.current;
       if (!lw) {
         lw = new LocalWhisper();
@@ -255,8 +289,7 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
         if (stopRef.current) break;
         try {
           const text = await lw.transcribe(r.file!, splitWords);
-          setCachedTranscript(r.file!, text);
-          patchRow(r.id, { status: 'done', text });
+          applyResult(r, text);
         } catch (e: any) {
           patchRow(r.id, { status: 'error', error: e?.message || '失敗しました' });
         }
@@ -268,13 +301,12 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
         3,
         async (r) => {
           if (stopRef.current) {
-            patchRow(r.id, { status: 'idle' });
+            patchRow(r.id, { status: r.text ? 'done' : 'idle' });
             return;
           }
           try {
             const text = await transcribeFile(r.file!, { apiKey: apiKey.trim(), model, prompt });
-            setCachedTranscript(r.file!, text);
-            patchRow(r.id, { status: 'done', text });
+            applyResult(r, text);
           } catch (e: any) {
             patchRow(r.id, { status: 'error', error: e?.message || '失敗しました' });
           }
@@ -283,7 +315,7 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
       );
     }
     // 中断で未処理のまま残った行を待機に戻す
-    setRows((prev) => prev.map((r) => (r.status === 'busy' ? { ...r, status: 'idle' } : r)));
+    setRows((prev) => prev.map((r) => (r.status === 'busy' ? { ...r, status: r.text ? 'done' : 'idle' } : r)));
     setRunning(false);
   };
 
@@ -299,9 +331,8 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
     onLinesChangeRef.current(sels);
   }, [rows, parsed]);
 
-  const registerQuick = () => {
-    if (!quickAdd) return;
-    updateDict(upsertEntry(dict, quickAdd.word, quickAdd.canonical || quickAdd.word, quickAdd.category));
+  const registerQuick = (items: QuickRegisterItem[]) => {
+    updateDict(items.reduce((d, it) => upsertEntry(d, it.spoken, it.canonical, it.category), dict));
     setQuickAdd(null);
   };
 
@@ -397,7 +428,7 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
                 <option value="date">録音日時の順</option>
               </select>
               <div style={{ fontSize: '0.75rem', color: '#555', lineHeight: 1.5 }}>
-                同じファイルは結果を端末に保存するので、再取り込みしても再処理されません。
+                同じファイルは結果を端末に保存するので、再取り込みしても再処理されません。方式やモデルを変えて試すときは「再認識」を押してください。
               </div>
               <button type="button" className="selected" onClick={() => { saveApiKey(apiKey); saveModel(model); saveEngine(engine); saveLocalModel(localModel); saveSplitWords(splitWords); setShowSettings(false); }} style={{ padding: 8 }}>
                 保存
@@ -478,6 +509,32 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
                   placeholder={r.status === 'busy' ? '文字起こし中…' : '認識テキスト（直接修正できます）'}
                   rows={2}
                 />
+                {r.file && r.status !== 'idle' && !checkAudioFile(r.file) && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      onClick={() => startTranscribe([r])}
+                      disabled={running}
+                      title={`今の設定（${engineLabel}）で認識し直します`}
+                      style={{ padding: '4px 10px', fontSize: '0.85rem', display: 'inline-flex', gap: 4, alignItems: 'center' }}
+                    >
+                      <RotateCcw size={14} /> 再認識
+                    </button>
+                    {r.attempts.some((a) => a.text !== r.text) && r.attempts.map((a) => (
+                      <button
+                        key={a.label}
+                        type="button"
+                        className={a.text === r.text ? 'selected' : ''}
+                        onClick={() => patchRow(r.id, { text: a.text })}
+                        disabled={running}
+                        title="タップでこの結果に切り替えます"
+                        style={{ padding: '4px 8px', fontSize: '0.78rem', textAlign: 'left', maxWidth: '100%', whiteSpace: 'normal' }}
+                      >
+                        <b>{a.label}</b>: {a.text || '（認識なし）'}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {hasText && pr && (
                   <>
                     <div style={{ overflowX: 'auto' }}>
@@ -505,7 +562,7 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
                           <span key={u} style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
                             <button
                               type="button"
-                              onClick={() => setQuickAdd({ rowId: r.id, word: u, canonical: u, category: '損傷' })}
+                              onClick={() => setQuickAdd({ rowId: r.id, word: u })}
                               style={{ padding: '2px 8px', fontSize: '0.85rem', background: '#fff7ed', borderColor: '#f59e0b' }}
                             >
                               {u} ＋登録
@@ -526,23 +583,13 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
                       </div>
                     )}
                     {quickAdd && quickAdd.rowId === r.id && (
-                      <div style={{ border: '2px solid #f59e0b', borderRadius: 8, padding: 8, display: 'flex', flexDirection: 'column', gap: 6, background: '#fffbeb' }}>
-                        <div style={{ fontSize: '0.85rem' }}>「<b>{quickAdd.word}</b>」を辞書に登録</div>
-                        <input style={field} value={quickAdd.canonical} onChange={(e) => setQuickAdd({ ...quickAdd, canonical: e.target.value })} placeholder="出力する文字列（例: 亀裂）" />
-                        <div style={{ display: 'flex', gap: 4 }}>
-                          {DICT_CATEGORIES.map((c) => (
-                            <button key={c} type="button" className={quickAdd.category === c ? 'selected' : ''} style={{ flex: 1, padding: '6px 0' }} onClick={() => setQuickAdd({ ...quickAdd, category: c })}>
-                              {c}
-                            </button>
-                          ))}
-                        </div>
-                        <div style={{ display: 'flex', gap: 6 }}>
-                          <button type="button" onClick={() => setQuickAdd(null)} style={{ flex: 1, padding: 6 }}>やめる</button>
-                          <button type="button" className="selected" onClick={registerQuick} style={{ flex: 2, padding: 6, display: 'flex', gap: 4, justifyContent: 'center', alignItems: 'center' }}>
-                            <Check size={16} /> 登録して再解析
-                          </button>
-                        </div>
-                      </div>
+                      <QuickRegisterPanel
+                        key={quickAdd.word}
+                        word={quickAdd.word}
+                        readingIndex={readingIndex}
+                        onRegister={registerQuick}
+                        onCancel={() => setQuickAdd(null)}
+                      />
                     )}
                   </>
                 )}
@@ -557,6 +604,16 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
           )}
           {/* 文字起こし操作 */}
           {modelStatus && <div style={{ fontSize: '0.85rem', color: '#0d6efd', fontWeight: 600 }}>{modelStatus}</div>}
+          {rows.some((r) => r.file) && (
+            <div style={{ fontSize: '0.8rem', color: '#555' }}>
+              今の方式: <b>{engineLabel}</b>（「文字起こし設定」で変更）
+            </div>
+          )}
+          {!running && redoTargets.length > 0 && (
+            <button type="button" onClick={redoAll} style={{ padding: 10, display: 'flex', gap: 6, justifyContent: 'center', alignItems: 'center' }}>
+              <RotateCcw size={16} /> チェックした行を再認識（{redoTargets.length}件）
+            </button>
+          )}
           {rows.length > 0 && (
             <div style={{ display: 'flex', gap: 8 }}>
               {running ? (
@@ -567,7 +624,7 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
                 <button
                   type="button"
                   className="selected"
-                  onClick={startTranscribe}
+                  onClick={() => startTranscribe()}
                   disabled={pendingCount === 0}
                   style={{ flex: 2, padding: 12, display: 'flex', gap: 6, justifyContent: 'center', alignItems: 'center', fontWeight: 700 }}
                 >
