@@ -15,15 +15,10 @@ export const DirectionButtons: React.FC<DirectionButtonsProps> = ({ value, onCha
     else onChange(sn + (d === ew ? '' : d));
   };
   return (
-    <div style={{ display: 'flex', gap: 6 }}>
-      {['北', '南', '東', '西'].map((d) => {
-        const on = d === sn || d === ew;
-        return (
-          <button key={d} type="button" className={on ? 'selected' : ''} aria-pressed={on} onClick={() => pick(d)} style={{ flex: 1, padding: '8px 0' }}>
-            {d}
-          </button>
-        );
-      })}
+    <div className="chips even">
+      {['北', '南', '東', '西'].map((d) => (
+        <button key={d} type="button" className="chip" aria-pressed={d === sn || d === ew} onClick={() => pick(d)}>{d}</button>
+      ))}
     </div>
   );
 };

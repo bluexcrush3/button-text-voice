@@ -1,4 +1,5 @@
-import { CustomButtonConfig, OPEN_FAILURE_PRESETS } from '../types';
+import { cleanFloor } from './voicePlace';
+import { CustomButtonConfig, OPEN_FAILURE_PRESETS, SurveyType } from '../types';
 
 /**
  * 音声取り込み用の辞書
@@ -8,8 +9,8 @@ import { CustomButtonConfig, OPEN_FAILURE_PRESETS } from '../types';
  * 行パーサ（voiceLineParser）が最長一致で参照する。
  */
 
-export type DictCategory = '場所' | '方位' | '部位' | '損傷' | '階数';
-export const DICT_CATEGORIES: DictCategory[] = ['場所', '方位', '部位', '損傷', '階数'];
+export type DictCategory = '場所' | '方位' | '部位' | '損傷' | '数値' | '階数';
+export const DICT_CATEGORIES: DictCategory[] = ['場所', '方位', '部位', '損傷', '数値', '階数'];
 
 /** ユーザー登録辞書 1件 */
 export interface UserDictEntry {
@@ -37,6 +38,21 @@ export interface LexEntry {
   kind: LexKind;
   /** kind が 'macro' のとき、置き換える語列（空白区切り） */
   expand?: string;
+  /** 数値の聞きまちがい（「三天令」→「3.0」）。解析の前に置き換える */
+  numeric?: boolean;
+}
+
+/** 全角や「3,5」でも受け付けて、数値の文字にそろえる。数値でなければ null */
+export function cleanDecimal(s: string): string | null {
+  const t = s.normalize('NFKC').replace(/[,、]/, '.').replace(/\s*(?:mm|ミリ)$/, '').trim();
+  return /^\d+(?:\.\d+)?$/.test(t) ? t : /^\d+\.$/.test(t) ? t.slice(0, -1) : /^\.\d+$/.test(t) ? `0${t}` : null;
+}
+
+/** 辞書に登録する数値。「3.0」のほか「W3.0」「L2.0」「3.0以下」も使える。数値でなければ null */
+export function cleanNumberWord(s: string): string | null {
+  const m = s.normalize('NFKC').replace(/\s+/g, '').match(/^([WLwl]?)=?(.+?)(以下)?$/);
+  const n = m && cleanDecimal(m[2]);
+  return m && n !== null ? `${m[1].toUpperCase()}${n}${m[3] ?? ''}` : null;
 }
 
 export const FIXED_LOCATIONS = ['建物', '外構', '土間', '塀', '植込', '擁壁'];
@@ -57,6 +73,7 @@ const BUILTIN_ALIASES: { spoken: string[]; canonical: string; kind: LexKind }[] 
   { spoken: ['こし'], canonical: '腰', kind: 'part-fixed' },
   { spoken: ['のき'], canonical: '軒', kind: 'part-fixed' },
   { spoken: ['やね'], canonical: '屋根', kind: 'part-fixed' },
+  { spoken: ['柱', 'はしら', 'ハシラ'], canonical: '柱', kind: 'part' },
   // 損傷
   { spoken: ['ひび割れ', 'ヒビ割れ', 'ひび', 'ヒビ', 'クラック', 'ひびわれ', 'ヒビワレ'], canonical: '亀裂', kind: 'damage' },
   { spoken: ['すき間', 'スキマ', 'すきま', '透き間', '透間'], canonical: '隙間', kind: 'damage' },
@@ -122,6 +139,7 @@ export function isDirectionName(s: string): boolean {
 
 /** 辞書一覧での見出し。複数語の登録は「組み合わせ」にまとめる */
 export function entryGroup(e: UserDictEntry): DictCategory | '組み合わせ' {
+  if (e.category === '階数' && cleanFloor(e.canonical)) return '階数';
   const ex = macroExpansion(e.canonical);
   if (ex) return ex.includes(' ') ? '組み合わせ' : '方位';
   return e.category;
@@ -190,6 +208,17 @@ export function buildLexicon(
   // ユーザー登録辞書
   userEntries.forEach((e) => {
     // 「方位」で登録したものは、出力（北側 など）を方位のルールで解析し直す
+    const num = e.category === '数値' ? cleanNumberWord(e.canonical) : null;
+    if (num) {
+      const surface = asciiLower(e.spoken.normalize('NFKC').trim());
+      map.set(surface, { surface, canonical: num, kind: 'macro', expand: num, numeric: true });
+      return;
+    }
+    const floor = e.category === '階数' ? cleanFloor(e.canonical) : null;
+    if (floor) {
+      addEntry(map, e.spoken, floor, 'macro', floor);
+      return;
+    }
     const ex = macroExpansion(e.canonical) ?? (e.category === '方位' ? e.canonical : null);
     if (ex) addEntry(map, e.spoken, ex, 'macro', ex);
     else addEntry(map, e.spoken, e.canonical, kindFromUserEntry(e));
@@ -205,6 +234,24 @@ export function buildLexicon(
   });
   index.forEach((arr) => arr.sort((a, b) => b.surface.length - a.surface.length));
   return { entries, index };
+}
+
+/** 「数値」で登録した言葉を、解析の前に数値へ置き換える */
+export function expandNumberWords(raw: string, lex: Lexicon): string {
+  if (!lex.entries.some((e) => e.numeric)) return raw;
+  const s = raw.normalize('NFKC');
+  const lower = asciiLower(s);
+  let out = '';
+  for (let i = 0; i < s.length;) {
+    const e = matchLexiconAt(lex, lower, i);
+    const len = e?.surface.length ?? 1;
+    // 「30」→「3.0」のような登録は、「130」や「30階」の一部には使わない
+    const partOfNumber = e?.numeric && ((/^\d/.test(e.surface) && /[\d.]$/.test(lower.slice(0, i))) || (/\d$/.test(e.surface) && /^(?:\d|\.\d|\s*階)/.test(lower.slice(i + len))));
+    if (e?.numeric && !partOfNumber) out += ` ${e.expand} `;
+    else out += s.slice(i, i + len);
+    i += len;
+  }
+  return out;
 }
 
 /** text の位置 i から始まる最長一致の語を返す（text は asciiLower 済み） */
@@ -303,12 +350,14 @@ export function importDictionaryJson(current: UserDictEntry[], json: string): { 
  * ユーザー登録語は誤認識されやすいので優先して含める。
  * 「話した言葉」は誤認識された表記のことが多く、入れると同じ誤りを招くため、正しい語だけを使う。
  */
-export function buildRecognitionPrompt(userEntries: UserDictEntry[], maxChars = 160): string {
-  const base = '建物 居間 1階 北 壁 亀裂 W0.5 L2.0 多数 状況 現場より撮影。';
+export function buildRecognitionPrompt(userEntries: UserDictEntry[], mode: SurveyType, maxChars = 160): string {
+  const base = mode === '傾斜'
+    ? '1階 和室 柱 南3.0 西2.5、居間 柱 北1.5 東0、南北0 東西0 状況 現場より撮影。'
+    : '建物 居間 1階 北 壁 亀裂 W0.5 L2.0 多数 状況 現場より撮影。';
   const words: string[] = [];
   userEntries.forEach((e) => {
     (macroExpansion(e.canonical) ?? e.canonical).split(' ').forEach((w) => {
-      if (!words.includes(w) && !base.includes(w)) words.push(w);
+      if (!/\d/.test(w) && !words.includes(w) && !base.includes(w)) words.push(w);
     });
   });
   let prompt = base;

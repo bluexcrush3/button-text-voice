@@ -1,15 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Mic, Square, Play, Pause, Trash2, Share2, ArrowRight, AlertTriangle } from 'lucide-react';
+import { Mic, Square, Play, Pause, Trash2, Share2, ArrowRight } from 'lucide-react';
 import { ClipRecorder, extFromMime, isRecordingSupported } from '../utils/recorder';
+import { SurveyType } from '../types';
 import { RecordingRec, addRecording, nextSeq, recToFile, seqName } from '../utils/recordingStore';
 
 interface RecorderPanelProps {
   tabId: string;
+  mode: SurveyType;
   folderName: string;
   recordings: RecordingRec[];
   onSaved: (rec: RecordingRec) => void;
   onDelete: (id: string) => void;
-  onGoImport: () => void;
+  onNext: () => void;
+  /** 録音中は、ほかの画面へ移って録音が消えないようにする */
+  onRecording: (recording: boolean) => void;
 }
 
 const MAX_CLIP_MS = 120000;
@@ -20,7 +24,7 @@ const fmt = (ms: number) => {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
 
-export const RecorderPanel: React.FC<RecorderPanelProps> = ({ tabId, folderName, recordings, onSaved, onDelete, onGoImport }) => {
+export const RecorderPanel: React.FC<RecorderPanelProps> = ({ tabId, mode, folderName, recordings, onSaved, onDelete, onNext, onRecording }) => {
   const [status, setStatus] = useState<'idle' | 'starting' | 'recording' | 'saving'>('idle');
   const [elapsed, setElapsed] = useState(0);
   const [level, setLevel] = useState(0);
@@ -34,6 +38,11 @@ export const RecorderPanel: React.FC<RecorderPanelProps> = ({ tabId, folderName,
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const urlRef = useRef<string | null>(null);
   const supported = isRecordingSupported();
+
+  useEffect(() => {
+    onRecording(status !== 'idle');
+    return () => onRecording(false);
+  }, [status, onRecording]);
 
   // 録音中の経過時間・入力レベル表示
   useEffect(() => {
@@ -173,112 +182,73 @@ export const RecorderPanel: React.FC<RecorderPanelProps> = ({ tabId, folderName,
 
   if (!supported) {
     return (
-      <div style={{ display: 'flex', gap: 8, color: '#b45309', fontSize: '0.9rem', padding: 12, border: '2px solid #f59e0b', borderRadius: 8, background: '#fffbeb' }}>
-        <AlertTriangle size={20} style={{ flexShrink: 0 }} />
-        <div>
-          この環境では録音できません。iPhone では HTTPS で配信されたページ（またはホーム画面に追加したアプリ）で開いてください。
-          録音済みの音声ファイルがある場合は、「取り込み」画面から選んで使えます。
-        </div>
+      <div className="page stack">
+        <p className="notice">
+          <b>この画面では録音できません。</b>iPhone では、https で始まるページか、ホーム画面に追加したアプリで開いてください。
+          録音済みの音声ファイルは「2 確認」の「行を足す」から使えます。
+        </p>
+        <div className="bar"><button type="button" className="btn big primary" onClick={onNext}>次へ：確認 <ArrowRight size={22} /></button></div>
       </div>
     );
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      {/* フォルダ（タブ）の表示 */}
-      <div style={{ fontSize: '0.85rem', color: '#444' }}>
-        保存先フォルダ: <b>{folderName}</b>（{recordings.length}件）
-      </div>
-
-      {/* 開始 / 停止 ボタン */}
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, padding: '8px 0' }}>
+    <div className="page stack loose">
+      <div className="rec-area">
         {recording ? (
-          <button
-            type="button"
-            onClick={handleStop}
-            aria-label="停止して保存"
-            style={{
-              width: 168, height: 168, borderRadius: '50%', border: '4px solid #7f1d1d', background: '#dc2626', color: '#fff',
-              display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 6, fontWeight: 800, fontSize: '1.15rem',
-              boxShadow: `0 0 0 ${6 + Math.round(level * 18)}px rgba(220,38,38,0.25)`,
-            }}
-          >
-            <Square size={44} fill="#fff" />
-            停止・保存
+          <button type="button" className="rec-btn on" onClick={handleStop} style={{ boxShadow: `0 0 0 ${Math.round(level * 18)}px rgba(208,49,27,.25)` }}>
+            <Square size={48} fill="currentColor" />止めて保存
           </button>
         ) : (
-          <button
-            type="button"
-            onClick={handleStart}
-            disabled={busy}
-            aria-label="録音開始"
-            style={{
-              width: 168, height: 168, borderRadius: '50%', border: '4px solid #222', background: '#fff', color: '#dc2626',
-              display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 6, fontWeight: 800, fontSize: '1.15rem',
-            }}
-          >
-            <Mic size={52} />
-            {status === 'starting' ? '準備中…' : status === 'saving' ? '保存中…' : '録音開始'}
+          <button type="button" className="rec-btn" onClick={handleStart} disabled={busy}>
+            <Mic size={56} />{status === 'starting' ? '準備中…' : status === 'saving' ? '保存中…' : '録音する'}
           </button>
         )}
-        <div style={{ fontSize: '1.4rem', fontWeight: 700, fontVariantNumeric: 'tabular-nums', minHeight: 32 }}>
-          {recording ? `● ${fmt(elapsed)}` : ''}
-        </div>
-        {recording && (
-          <div style={{ width: '70%', height: 8, background: '#e5e7eb', borderRadius: 4, overflow: 'hidden' }}>
-            <div style={{ width: `${Math.round(level * 100)}%`, height: '100%', background: level > 0.9 ? '#dc2626' : '#16a34a', transition: 'width 60ms' }} />
-          </div>
+        {recording ? (
+          <>
+            <div className="rec-time">録音中 {fmt(elapsed)}</div>
+            <div className="level" aria-hidden><div style={{ width: `${Math.round(level * 100)}%` }} /></div>
+          </>
+        ) : (
+          <p style={{ textAlign: 'center' }}>
+            <b>1回の録音で1行ぶん</b>話します。<br />
+            <span className="note">例：{mode === '傾斜' ? <>1階、和室、柱、南3、西2<br />傾いていないときは「南北ゼロ」「東西ゼロ」</> : '土間、北、壁、亀裂、0.5'}</span>
+          </p>
         )}
-        {message && <div style={{ fontSize: '0.85rem', color: '#0d6efd', fontWeight: 600, textAlign: 'center' }}>{message}</div>}
+        {message && !recording && <p role="status" style={{ fontWeight: 700, textAlign: 'center' }}>{message}</p>}
       </div>
 
-      {/* 取り込みへ */}
-      <button
-        type="button"
-        className="selected"
-        onClick={onGoImport}
-        disabled={recording || busy || recordings.length === 0}
-        style={{ padding: 14, fontWeight: 700, fontSize: '1rem', display: 'flex', gap: 8, justifyContent: 'center', alignItems: 'center' }}
-      >
-        録音を終えて取り込みへ（{recordings.length}件） <ArrowRight size={18} />
-      </button>
+      {recordings.length > 0 && (
+        <section className="stack">
+          <h2>録音した音声（{recordings.length}件）</h2>
+          <ul className="list">
+            {[...recordings].reverse().map((r) => (
+              <li key={r.id} className="list-item" style={{ padding: '4px 4px 4px 12px' }}>
+                <span className="grow"><b>{r.name}</b> <span className="note">{fmt(r.durationMs)}</span></span>
+                <button type="button" className="icon-btn" onClick={() => togglePlay(r)} disabled={recording || busy} aria-label={playingId === r.id ? `${r.name} を止める` : `${r.name} を聞く`}>
+                  {playingId === r.id ? <Pause size={24} /> : <Play size={24} />}
+                </button>
+                <button
+                  type="button" className="icon-btn" disabled={recording || busy} aria-label={`${r.name} を消す`}
+                  onClick={() => {
+                    if (!window.confirm(`${r.name} を消します。元に戻せません。よろしいですか？`)) return;
+                    if (playingId === r.id) stopPlayback();
+                    onDelete(r.id);
+                  }}
+                >
+                  <Trash2 size={22} color="var(--rec)" />
+                </button>
+              </li>
+            ))}
+          </ul>
+          <button type="button" className="btn" onClick={handleShare} disabled={recording || busy}><Share2 size={20} /> 音声をファイルに保存</button>
+        </section>
+      )}
 
-      {/* 録音済みファイル */}
-      <div style={{ borderTop: '2px solid #222', paddingTop: 8 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-          <div style={{ flex: 1, fontWeight: 700 }}>録音済みファイル</div>
-          <button
-            type="button"
-            onClick={handleShare}
-            disabled={recordings.length === 0}
-            style={{ padding: '4px 10px', fontSize: '0.8rem', display: 'flex', gap: 4, alignItems: 'center' }}
-          >
-            <Share2 size={14} /> ファイルに保存
-          </button>
-        </div>
-        {recordings.length === 0 && <div style={{ fontSize: '0.85rem', color: '#666' }}>まだありません。「録音開始」で1行ぶん話して「停止・保存」を押します。</div>}
-        {[...recordings].reverse().map((r) => (
-          <div key={r.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0', borderBottom: '1px solid #eee' }}>
-            <button type="button" onClick={() => togglePlay(r)} style={{ padding: 6 }} aria-label="再生">
-              {playingId === r.id ? <Pause size={18} /> : <Play size={18} />}
-            </button>
-            <span style={{ flex: 1, fontSize: '0.95rem' }}>
-              <b>{r.name}</b> <span style={{ color: '#666' }}>{fmt(r.durationMs)}</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                if (playingId === r.id) stopPlayback();
-                onDelete(r.id);
-              }}
-              disabled={recording || busy}
-              style={{ padding: 6 }}
-              aria-label="削除"
-            >
-              <Trash2 size={18} color="#dc3545" />
-            </button>
-          </div>
-        ))}
+      <div className="bar">
+        <button type="button" className="btn big primary" onClick={onNext} disabled={recording || busy || recordings.length === 0}>
+          次へ：確認 <ArrowRight size={22} />
+        </button>
       </div>
     </div>
   );
