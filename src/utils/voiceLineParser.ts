@@ -10,6 +10,16 @@ import { Lexicon, asciiLower, matchLexiconAt } from './voiceDictionary';
  * 傾斜モードは「柱 南1.5 西2.0」のように 方位+数値 を話す。
  */
 
+/** 辞書にない言葉と、登録の対象にできる範囲 */
+export interface UnknownWord {
+  /** 辞書にない部分だけ（「南部」の「部」） */
+  fragment: string;
+  /** 登録の対象として最初に示す言葉。方位の字がくっついていれば含める（「南部」） */
+  word: string;
+  /** 選べる範囲（短い順） */
+  options: string[];
+}
+
 export interface ParsedLine {
   rawText: string;
   normalizedText: string;
@@ -26,6 +36,7 @@ export interface ParsedLine {
   situationButton: '全景' | '現況' | null;
   situationText: string;
   unknown: string[];            // 辞書にない言葉
+  unknownWords: UnknownWord[];  // 同上。くっついた前後の語も含めて登録できる形
   warnings: string[];
 }
 
@@ -89,8 +100,11 @@ export function normalizeTranscript(raw: string): string {
 // パーサ本体
 // ---------------------------------------------------------------------------
 
+type SpanKind = 'dir' | 'word' | 'other' | 'unknown';
+
 interface Candidate {
   len: number;
+  kind: SpanKind;
   apply: () => void;
   /** 指定すると、この範囲を語列に置き換えて解析し直す（複数語の辞書登録用） */
   splice?: string;
@@ -100,6 +114,31 @@ const FILLERS = /^(?:です|ます|でした|お願いします|お願い|えっ
 
 function toNum(s: string): number {
   return parseFloat(s);
+}
+
+/** 辞書にない部分ごとに、すき間なくつながっている前後の語を含めた候補を作る */
+function collectUnknownWords(text: string, spans: { start: number; end: number; kind: SpanKind; fragment?: string }[]): UnknownWord[] {
+  const out: UnknownWord[] = [];
+  spans.forEach((sp, k) => {
+    if (!sp.fragment) return;
+    const extend = (ok: (kind: SpanKind) => boolean) => {
+      let a = k;
+      let b = k;
+      while (a > 0 && spans[a - 1].end === spans[a].start && ok(spans[a - 1].kind)) a--;
+      while (b < spans.length - 1 && spans[b + 1].start === spans[b].end && ok(spans[b + 1].kind)) b++;
+      return { text: text.slice(spans[a].start, spans[b].end).trim(), grown: a !== k || b !== k };
+    };
+    const raw = text.slice(sp.start, sp.end).trim();
+    const withDir = extend((kd) => kd === 'dir');
+    const whole = extend((kd) => kd !== 'other');
+    // 助詞とみなして落とした字を戻さないと1文字になるとき（「にし」→「し」）は、元の形を使う
+    const base = [...sp.fragment].length === 1 && raw.length > sp.fragment.length ? raw : sp.fragment;
+    const word = withDir.grown ? withDir.text : base;
+    if (out.some((o) => o.word === word)) return;
+    const options = Array.from(new Set([sp.fragment, word, whole.text])).sort((x, y) => x.length - y.length);
+    out.push({ fragment: sp.fragment, word, options });
+  });
+  return out;
 }
 
 export function parseTranscript(raw: string, lex: Lexicon, mode: SurveyType): ParsedLine {
@@ -122,6 +161,7 @@ export function parseTranscript(raw: string, lex: Lexicon, mode: SurveyType): Pa
     situationButton: null,
     situationText: '',
     unknown: [],
+    unknownWords: [],
     warnings: [],
   };
 
@@ -134,14 +174,19 @@ export function parseTranscript(raw: string, lex: Lexicon, mode: SurveyType): Pa
 
   const target = (): DamageItem => curDamage ?? pending;
 
+  /** 読み取った範囲の記録。どの語がくっついていたかを、あとで調べるために使う */
+  const spans: { start: number; end: number; kind: SpanKind; fragment?: string }[] = [];
+
   const flushUnknown = () => {
     let u = unknownBuf.trim();
+    if (unknownBuf) spans.push({ start: i - unknownBuf.length, end: i, kind: 'unknown' });
     unknownBuf = '';
     if (!u) return;
     // 前後の助詞・記号を落とす
     u = u.replace(/^[\s,のがはをにでもへや]+/, '').replace(/[\s,のがはをにでもへや]+$/, '');
     if (!u || FILLERS.test(u)) return;
     if (!result.unknown.includes(u)) result.unknown.push(u);
+    spans[spans.length - 1].fragment = u;
   };
 
   const addDirection = (d: string) => {
@@ -203,8 +248,8 @@ export function parseTranscript(raw: string, lex: Lexicon, mode: SurveyType): Pa
     }
 
     const cands: Candidate[] = [];
-    const push = (len: number, apply: () => void, splice?: string) => {
-      if (len > 0) cands.push({ len, apply, splice });
+    const push = (len: number, apply: () => void, kind: SpanKind = 'other', splice?: string) => {
+      if (len > 0) cands.push({ len, apply, kind, splice });
     };
 
     const sticky = (re: RegExp) => {
@@ -269,11 +314,11 @@ export function parseTranscript(raw: string, lex: Lexicon, mode: SurveyType): Pa
           const ew = w.includes('西') ? '西' : '東';
           addDirection(sn);
           addDirection(ew);
-        });
+        }, 'dir');
       }
       const one = sticky(/(北|南|東|西)(?:側|面|方向)?/y);
       if (one) {
-        push(one[0].length, () => addDirection(one[1]));
+        push(one[0].length, () => addDirection(one[1]), 'dir');
       }
     }
 
@@ -326,7 +371,8 @@ export function parseTranscript(raw: string, lex: Lexicon, mode: SurveyType): Pa
     {
       const e = matchLexiconAt(lex, lower, i);
       if (e && e.kind === 'macro' && e.expand) {
-        push(e.surface.length, () => undefined, e.expand);
+        // 出力に自分自身を含む登録（「北」→「北 壁」など）は、展開が終わらないので使わない
+        if (!asciiLower(e.expand).split(' ').includes(e.surface)) push(e.surface.length, () => undefined, 'word', e.expand);
       } else if (e) {
         push(e.surface.length, () => {
           switch (e.kind) {
@@ -368,7 +414,7 @@ export function parseTranscript(raw: string, lex: Lexicon, mode: SurveyType): Pa
               break;
             }
           }
-        });
+        }, 'word');
       }
 
       // 左右上下 + 損傷名
@@ -379,7 +425,7 @@ export function parseTranscript(raw: string, lex: Lexicon, mode: SurveyType): Pa
           push(1 + e2.surface.length, () => {
             addDamage(`${prefix}${e2.canonical}`);
             lastWasDamage = true;
-          });
+          }, 'word');
         }
       }
     }
@@ -407,9 +453,11 @@ export function parseTranscript(raw: string, lex: Lexicon, mode: SurveyType): Pa
       continue;
     }
     best.apply();
+    spans.push({ start: i, end: i + best.len, kind: best.kind });
     i += best.len;
   }
   flushUnknown();
+  result.unknownWords = collectUnknownWords(text, spans);
 
   // 傾斜モード: 欠けを詰める
   if (isInclination) {

@@ -10,7 +10,7 @@ import {
   saveUserDictionary,
   upsertEntry,
 } from '../utils/voiceDictionary';
-import { ParsedLine, buildLineSelection, inheritLocation, parseTranscript } from '../utils/voiceLineParser';
+import { ParsedLine, UnknownWord, buildLineSelection, inheritLocation, parseTranscript } from '../utils/voiceLineParser';
 import {
   AUDIO_ACCEPT,
   TRANSCRIBE_MODELS,
@@ -31,7 +31,7 @@ import {
 import { DictionaryModal } from './DictionaryModal';
 import { QuickRegisterItem, QuickRegisterPanel } from './QuickRegisterPanel';
 import { Engine, LOCAL_MODELS, LocalWhisper, loadEngine, loadLocalModel, loadSplitWords, saveEngine, saveLocalModel, saveSplitWords } from '../utils/localWhisper';
-import { ReadingSuggestion, buildReadingIndex, suggestReadings } from '../utils/voiceFuzzy';
+import { ReadingSuggestion, buildReadingIndex, isKanaOnly, suggestReadings } from '../utils/voiceFuzzy';
 
 /** 録音フォルダ（タブ）に溜まった音声ファイル */
 export interface SourceItem {
@@ -107,7 +107,7 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
   const loadedModelRef = useRef('');
   const [dict, setDict] = useState<UserDictEntry[]>(() => loadUserDictionary());
   const [showDict, setShowDict] = useState(false);
-  const [quickAdd, setQuickAdd] = useState<{ rowId: string; word: string } | null>(null);
+  const [quickAdd, setQuickAdd] = useState<{ rowId: string; target: UnknownWord } | null>(null);
   const stopRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -344,8 +344,9 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
   const autoCandidates: { word: string; sg: ReadingSuggestion }[] = [];
   {
     const seen = new Set<string>();
-    parsed.forEach((pr) => pr.p.unknown.forEach((u) => {
-      if (seen.has(u)) return;
+    parsed.forEach((pr) => pr.p.unknownWords.forEach(({ word: u, fragment }) => {
+      // 範囲を広げた言葉は、まとめて採用の対象にしない（1件ずつ確かめてもらう）
+      if (u !== fragment || seen.has(u)) return;
       seen.add(u);
       const top = suggestionsFor(u)[0];
       if (top && top.cost <= 0.3) autoCandidates.push({ word: u, sg: top });
@@ -555,23 +556,27 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
                     {pr.p.warnings.map((w, wi) => (
                       <div key={wi} style={{ fontSize: '0.78rem', color: '#b45309' }}>⚠ {w}</div>
                     ))}
-                    {pr.p.unknown.length > 0 && (
+                    {pr.p.unknownWords.length > 0 && (
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
                         <span style={{ fontSize: '0.78rem', color: '#b45309', fontWeight: 700 }}>辞書にない言葉:</span>
-                        {pr.p.unknown.map((u) => (
+                        {pr.p.unknownWords.map((uw) => {
+                          const u = uw.word;
+                          // 読みの近さの候補は、かなだけの言葉なら全体、方位の漢字を含むなら残りの部分で探す
+                          const sgWord = isKanaOnly(u) ? u : uw.fragment;
+                          return (
                           <span key={u} style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
                             <button
                               type="button"
-                              onClick={() => setQuickAdd({ rowId: r.id, word: u })}
+                              onClick={() => setQuickAdd({ rowId: r.id, target: uw })}
                               style={{ padding: '2px 8px', fontSize: '0.85rem', background: '#fff7ed', borderColor: '#f59e0b' }}
                             >
                               {u} ＋登録
                             </button>
-                            {suggestionsFor(u).map((sg) => (
+                            {suggestionsFor(sgWord).map((sg) => (
                               <button
                                 key={sg.canonical}
                                 type="button"
-                                onClick={() => adoptSuggestion(u, sg)}
+                                onClick={() => adoptSuggestion(sgWord, sg)}
                                 style={{ padding: '2px 8px', fontSize: '0.85rem', background: '#eff6ff', borderColor: '#3b82f6' }}
                                 title="この読みの近さで候補を出しています。タップで採用し、辞書に登録します"
                               >
@@ -579,13 +584,16 @@ export const VoiceImportPage: React.FC<VoiceImportPageProps> = ({ mode, source, 
                               </button>
                             ))}
                           </span>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                     {quickAdd && quickAdd.rowId === r.id && (
                       <QuickRegisterPanel
-                        key={quickAdd.word}
-                        word={quickAdd.word}
+                        key={quickAdd.target.options.join('|')}
+                        target={quickAdd.target}
+                        lexicon={lexicon}
+                        mode={mode}
                         readingIndex={readingIndex}
                         onRegister={registerQuick}
                         onCancel={() => setQuickAdd(null)}

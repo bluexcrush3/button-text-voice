@@ -4,11 +4,14 @@ import {
   DICT_CATEGORIES,
   DictCategory,
   UserDictEntry,
+  entryGroup,
   exportDictionaryJson,
   importDictionaryJson,
+  isDirectionName,
   removeEntry,
   upsertEntry,
 } from '../utils/voiceDictionary';
+import { DirectionButtons } from './DirectionButtons';
 
 interface DictionaryModalProps {
   isOpen: boolean;
@@ -41,6 +44,10 @@ export const DictionaryModal: React.FC<DictionaryModalProps> = ({ isOpen, onClos
   const handleAdd = () => {
     if (!spoken.trim()) {
       setMessage('「話した言葉」を入力してください');
+      return;
+    }
+    if (category === '方位' && !isDirectionName(canonical)) {
+      setMessage('方位を選んでください');
       return;
     }
     const cn = canonical.trim() || spoken.trim();
@@ -94,7 +101,7 @@ export const DictionaryModal: React.FC<DictionaryModalProps> = ({ isOpen, onClos
     doImport(await f.text());
   };
 
-  const grouped = DICT_CATEGORIES.map((c) => ({ c, list: entries.filter((e) => e.category === c) })).filter((g) => g.list.length > 0);
+  const grouped = [...DICT_CATEGORIES, '組み合わせ' as const].map((c) => ({ c, list: entries.filter((e) => entryGroup(e) === c) })).filter((g) => g.list.length > 0);
 
   return (
     <div className="modal-overlay" style={{ zIndex: 1100 }} onClick={onClose}>
@@ -120,8 +127,10 @@ export const DictionaryModal: React.FC<DictionaryModalProps> = ({ isOpen, onClos
             <input style={inputStyle} value={spoken} onChange={(e) => setSpoken(e.target.value)} placeholder="例: ひび" />
           </div>
           <div className="form-group">
-            <label className="form-label">出力する文字列（空欄なら同じ）</label>
-            <input style={inputStyle} value={canonical} onChange={(e) => setCanonical(e.target.value)} placeholder="例: 亀裂" />
+            <label className="form-label">{category === '方位' ? '出力する方位' : '出力する文字列（空欄なら同じ）'}</label>
+            {category === '方位'
+              ? <DirectionButtons value={canonical} onChange={setCanonical} />
+              : <input style={inputStyle} value={canonical} onChange={(e) => setCanonical(e.target.value)} placeholder="例: 亀裂" />}
           </div>
           <div className="form-group">
             <label className="form-label">種類</label>
@@ -132,7 +141,7 @@ export const DictionaryModal: React.FC<DictionaryModalProps> = ({ isOpen, onClos
                   type="button"
                   className={category === c ? 'selected' : ''}
                   style={{ flex: 1, padding: '8px 0' }}
-                  onClick={() => setCategory(c)}
+                  onClick={() => { if ((c === '方位') !== (category === '方位')) setCanonical(''); setCategory(c); }}
                 >
                   {c}
                 </button>

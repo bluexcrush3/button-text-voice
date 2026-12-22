@@ -8,8 +8,8 @@ import { CustomButtonConfig, OPEN_FAILURE_PRESETS } from '../types';
  * 行パーサ（voiceLineParser）が最長一致で参照する。
  */
 
-export type DictCategory = '場所' | '部位' | '損傷' | '階数';
-export const DICT_CATEGORIES: DictCategory[] = ['場所', '部位', '損傷', '階数'];
+export type DictCategory = '場所' | '方位' | '部位' | '損傷' | '階数';
+export const DICT_CATEGORIES: DictCategory[] = ['場所', '方位', '部位', '損傷', '階数'];
 
 /** ユーザー登録辞書 1件 */
 export interface UserDictEntry {
@@ -115,6 +115,18 @@ function addEntry(map: Map<string, LexEntry>, surface: string, canonical: string
 
 const DIRECTION_ONLY = /^(?:北|南|東|西|北東|北西|南東|南西)$/;
 
+/** 方位の名前そのもの（北・南東など）か */
+export function isDirectionName(s: string): boolean {
+  return DIRECTION_ONLY.test(s.normalize('NFKC').trim());
+}
+
+/** 辞書一覧での見出し。複数語の登録は「組み合わせ」にまとめる */
+export function entryGroup(e: UserDictEntry): DictCategory | '組み合わせ' {
+  const ex = macroExpansion(e.canonical);
+  if (ex) return ex.includes(' ') ? '組み合わせ' : '方位';
+  return e.category;
+}
+
 /**
  * 出力文字列が「複数語」または「方位だけ」のとき、置き換える語列を返す。
  * 例: 「土間 北」「土間＋北」→ '土間 北' / 「北」→ '北'。単語1つなら null。
@@ -177,7 +189,8 @@ export function buildLexicon(
 
   // ユーザー登録辞書
   userEntries.forEach((e) => {
-    const ex = macroExpansion(e.canonical);
+    // 「方位」で登録したものは、出力（北側 など）を方位のルールで解析し直す
+    const ex = macroExpansion(e.canonical) ?? (e.category === '方位' ? e.canonical : null);
     if (ex) addEntry(map, e.spoken, ex, 'macro', ex);
     else addEntry(map, e.spoken, e.canonical, kindFromUserEntry(e));
   });
@@ -288,13 +301,15 @@ export function importDictionaryJson(current: UserDictEntry[], json: string): { 
 /**
  * 音声認識（Whisper）の「ヒント文」に使う語を作る。
  * ユーザー登録語は誤認識されやすいので優先して含める。
+ * 「話した言葉」は誤認識された表記のことが多く、入れると同じ誤りを招くため、正しい語だけを使う。
  */
 export function buildRecognitionPrompt(userEntries: UserDictEntry[], maxChars = 160): string {
   const base = '建物 居間 1階 北 壁 亀裂 W0.5 L2.0 多数 状況 現場より撮影。';
   const words: string[] = [];
   userEntries.forEach((e) => {
-    if (!words.includes(e.canonical)) words.push(e.canonical);
-    if (!words.includes(e.spoken)) words.push(e.spoken);
+    (macroExpansion(e.canonical) ?? e.canonical).split(' ').forEach((w) => {
+      if (!words.includes(w) && !base.includes(w)) words.push(w);
+    });
   });
   let prompt = base;
   for (const w of words) {

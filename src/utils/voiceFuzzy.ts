@@ -182,6 +182,11 @@ export function buildReadingIndex(userEntries: UserDictEntry[] = []): ReadingInd
 }
 
 /** 認識された「辞書にない言葉」を、比較用のひらがなにする。かな以外が多ければ null */
+/** かな（と長音）だけの言葉か */
+export function isKanaOnly(s: string): boolean {
+  return isAllKanaWord(s.normalize('NFKC'));
+}
+
 export function toComparableKana(raw: string): string | null {
   const s = toHiragana(raw.normalize('NFKC')).replace(/[\s,、。・･\-]/g, '');
   if (s.length < 2) return null;
@@ -194,7 +199,7 @@ const MAX_COST = 0.42;
 const EXTRA_WORD_PENALTY = 0.04;
 
 function catToDict(w: Prepared): DictCategory {
-  return w.dict ?? '場所';
+  return w.dict ?? (w.cat === '方位' ? '方位' : '場所');
 }
 
 /** 「辞書にない言葉」に近い語・語の並びを探す（近い順に最大3件） */
